@@ -8,6 +8,8 @@
 
 It helps infrastructure administrators and security teams prepare SSH communications for post-quantum threats, including store-now, decrypt-later attacks. It does not certify full post-quantum compliance or modify SSH authentication keys.
 
+[Watch the video](https://olygo.objectstorage.eu-frankfurt-1.oci.customer-oci.com/p/waO160CdA6HRK-vv_Ov8tkbNgblOk-L8cH1GnRBtLhI5mVKdU-FjRkrsomP6Zbwh/n/olygo/b/github_post-quantum-ssh/o/post-quantum-ssh-demo.mp4)
+
 ## Installation
 
 ```bash
