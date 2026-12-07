@@ -4,11 +4,21 @@
 
 ## Overview
 
-`pqc-ssh-remediate.sh` is a standalone Bash utility designed to assess and enable hybrid ML-KEM key exchange on Linux OpenSSH servers using existing vendor-provided capabilities.
+`pqc-ssh-remediate.sh` is a standalone Bash utility designed to assess and enable `hybrid ML-KEM` key exchange on Linux OpenSSH servers using existing vendor-provided capabilities.
 
 It helps infrastructure administrators and security teams prepare SSH communications for post-quantum threats, including store-now, decrypt-later attacks. It does not certify full post-quantum compliance or modify SSH authentication keys.
 
-[Watch the video](https://olygo.objectstorage.eu-frankfurt-1.oci.customer-oci.com/p/waO160CdA6HRK-vv_Ov8tkbNgblOk-L8cH1GnRBtLhI5mVKdU-FjRkrsomP6Zbwh/n/olygo/b/github_post-quantum-ssh/o/post-quantum-ssh-demo.mp4)
+* [Read the NSA directive](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/)
+* [Read joint statement from Oracle, OpenAI, Anthropic, Apple, Cloudflare, Microsoft, Google, and Amazon](https://openai.com/index/joint-statement-post-quantum-cryptography/)
+
+Oracle Blog guidelines:
+
+* [oracle-ai-database-26ai-pqc](https://blogs.oracle.com/database/oracle-ai-database-26ai-pqc)
+* [database-19c-post-quantum-cryptography](https://blogs.oracle.com/database/database-19c-now-supports-tls-1-3-post-quantum-cryptography)
+* [make-cryptographic-posture-visible-across-your-oracle-database-fleet](https://blogs.oracle.com/database/make-cryptographic-posture-visible-across-your-oracle-database-fleet)
+* [project-quantum-leap](https://blog.cloudflare.com/project-quantum-leap/)
+
+[Watch toolkit video demonstration](https://olygo.objectstorage.eu-frankfurt-1.oci.customer-oci.com/p/waO160CdA6HRK-vv_Ov8tkbNgblOk-L8cH1GnRBtLhI5mVKdU-FjRkrsomP6Zbwh/n/olygo/b/github_post-quantum-ssh/o/post-quantum-ssh-demo.mp4)
 
 ![Home](.images/00.png)
 
