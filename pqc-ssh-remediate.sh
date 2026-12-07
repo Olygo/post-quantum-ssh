@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Version 1.0 - ML-KEM SSH readiness; optional confirmed package updates.
+# Version 1.0.1 - ML-KEM SSH readiness; optional confirmed package updates.
 # Author - Florian Bonneville
 
 set -u
@@ -8,7 +8,7 @@ export LC_ALL=C
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 077
 mode=${1:---check}
-case "$mode" in --check|--apply) ;; *) echo 'Usage: sudo bash pqc-ssh-remediate-v2.2.sh [--check|--apply]'; exit 2;; esac
+case "$mode" in --check|--apply) ;; *) echo 'Usage: sudo bash pqc-ssh-remediate-v2.3.sh [--check|--apply]'; exit 2;; esac
 [[ $# -le 1 && $EUID -eq 0 ]] || { echo 'Run as root, with at most one option.'; exit 2; }
 section(){ printf '\n============================================================\n  %s\n============================================================\n' "$*"; }
 confirm(){ local answer; [[ -t 0 ]] || return 1; read -r -p "$1 [y/N]: " answer; [[ $answer == y || $answer == Y || $answer == yes || $answer == YES ]]; }
@@ -25,17 +25,39 @@ summary(){
  log "Configuration change committed: $config_changed (1=yes)"
  log "Explicit SSH restart: $restart_status"
  log 'FIPS 140-3 compliance: not assessed; validate module certificates and operating conditions separately.'
- if [[ $1 == 30 || $1 == 31 ]]; then log 'Resolve errors and verify recovery access before rebooting.'
- elif [[ $package_changed == 1 || $config_changed == 1 ]]; then log 'REBOOT REQUIRED: schedule a maintenance window and run sudo reboot.'; fi
- log 'Verify each remote access path using a fresh SSH connection; local configuration is not proof of negotiation.'
- log 'Host and user authentication are separate checks.'
+ section 'FINAL VERDICT - WHAT YOU NEED TO DO'
+ case "$1" in
+  0)
+   if [[ $package_changed == 1 || $config_changed == 1 ]]; then
+    log 'STATUS: REMEDIATED - REBOOT REQUIRED'
+    log 'ACTION: Schedule a maintenance window, run sudo reboot, then verify SSH remotely.'
+   else
+    log 'STATUS: ML-KEM ALREADY ENABLED - NO LOCAL REMEDIATION REQUIRED'
+    log 'ACTION: No configuration change or reboot required by this run.'
+    log 'If an earlier change is pending, complete its reboot first.'
+   fi;;
+  10) log 'STATUS: NOT READY - CONFIGURATION CHANGE AVAILABLE'
+      log 'ACTION: Run --apply and approve the proposed change after reviewing backup and recovery access.';;
+  20) log 'STATUS: NOT READY - ACTION REQUIRED'
+      log "ACTION: ${reason:-Review the diagnostic above.}" 
+      if [[ $mode == --check && ${need_update:-0} == 1 && ${update_offered:-0} == 1 ]]; then
+       log 'Run --apply to review and optionally install available package updates.'
+      fi;;
+  *) log 'STATUS: UNABLE TO VERIFY - ERROR REQUIRES ATTENTION'
+     log 'ACTION: Resolve the reported error and verify recovery access before rebooting.';;
+ esac
+ if [[ $1 != 0 && ( $package_changed == 1 || $config_changed == 1 ) ]]; then
+  log 'Changes were made; review them and plan a reboot once errors or blockers are resolved.'
+ fi
+ log 'REMOTE VERIFICATION: Required before declaring any SSH access path compliant.'
+ log 'FIPS 140-3 and host/user authentication must be assessed separately.' 
 }
 log(){ printf '%s\n' "$*"; }
-fail(){ section "ERROR"; log "$*"; summary 30; exit 30; }
-unsupported(){ section "NOT READY - ACTION REQUIRED"; log "$*"; summary 20; exit 20; }
+fail(){ section "ERROR"; log "$*"; if [[ ${changed:-0} != 1 ]]; then summary 30; fi; exit 30; }
+unsupported(){ reason="$*"; section "NOT READY - ACTION REQUIRED"; log "$*"; summary 20; exit 20; }
 [[ -r /etc/os-release ]] || fail 'Missing /etc/os-release'
 . /etc/os-release
-section 'SSH POST-QUANTUM READINESS | VERSION 2.2'
+section 'SSH POST-QUANTUM READINESS | VERSION 2.3'
 log 'Checks ML-KEM support and effective SSH configuration.'
 log 'No OS migration, third-party repository setup or automatic reboot.'
 log 'After a successful package transaction that changes relevant package versions, SSH is explicitly restarted after configuration validation.'
@@ -58,7 +80,7 @@ log "Kernel FIPS flag: $fips"
 if printf '%s\n' "$current" | tr ',' '\n' | grep -q '^sntrup761x25519'; then log 'SNTRUP761 enabled: hybrid PQC, but NOT accepted for ML-KEM readiness.'; fi
 log "KEX: $current"
 policy=''; if [[ $family == el ]] && command -v update-crypto-policies >/dev/null; then policy=$(update-crypto-policies --show) || fail 'Cannot read crypto policy'; log "Policy: $policy"; fi
-if matches=$(printf '%s\n' "$current" | accepted); then log "ML-KEM ENABLED - REMOTE VERIFICATION REQUIRED: $matches"; log 'Reboot if a previous change is pending.'; summary 0; exit 0; fi
+if matches=$(printf '%s\n' "$current" | accepted); then log "ML-KEM ENABLED - REMOTE VERIFICATION REQUIRED: $matches"; summary 0; exit 0; fi
 if [[ $fips == 1 || $policy == FIPS* || -e /etc/system-fips || -e /etc/ubuntu-fips ]]; then unsupported 'FIPS COMPLIANCE - MANUAL REVIEW REQUIRED. Obtain vendor-approved ML-KEM/FIPS configuration; no automatic change.'; fi
 # Probe the server binary, not the client, using a command-line override.
 probe(){ supported=()
@@ -89,6 +111,7 @@ if [[ $need_update == 1 ]]; then
   for pkg in openssh-clients crypto-policies crypto-policies-scripts; do rpm -q "$pkg" >/dev/null 2>&1 && packages+=("$pkg"); done
   command=("$manager" upgrade "${packages[@]}")
  fi
+ update_offered=1
  printf 'Proposed package command: '; printf '%q ' "${command[@]}"; printf '\n'
  if [[ $mode == --apply ]]; then
   section '4. OPTIONAL PACKAGE UPDATE'
@@ -162,7 +185,7 @@ changed=0
 rollback(){
  if [[ $family == el ]]; then update-crypto-policies --set "$policy"; else cp -a "$backup/sshd_config" /etc/ssh/sshd_config; fi
 }
-cleanup(){ rc=$?; trap - EXIT; if [[ $changed == 1 ]]; then log 'Rolling back...'; if ! rollback || ! "$sshd" -t; then log "CRITICAL: rollback failed; backup: $backup"; exit 31; fi; fi; exit "$rc"; }
+cleanup(){ rc=$?; trap - EXIT; if [[ $changed == 1 ]]; then log 'Rolling back...'; if ! rollback || ! "$sshd" -t; then log "CRITICAL: rollback failed; backup: $backup"; summary 31; exit 31; fi; log "Configuration rollback validated."; summary "$rc"; fi; exit "$rc"; }
 trap cleanup EXIT
 trap 'exit 30' HUP INT TERM
 changed=1
