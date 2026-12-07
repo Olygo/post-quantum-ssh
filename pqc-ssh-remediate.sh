@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Version 1.0.1 - ML-KEM SSH readiness; optional confirmed package updates.
+# Version 1.1.0 - ML-KEM SSH readiness; optional confirmed package updates.
 # Author - Florian Bonneville
 
 set -u
@@ -8,7 +8,7 @@ export LC_ALL=C
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 077
 mode=${1:---check}
-case "$mode" in --check|--apply) ;; *) echo 'Usage: sudo bash pqc-ssh-remediate-v2.3.sh [--check|--apply]'; exit 2;; esac
+case "$mode" in --check|--apply) ;; *) echo 'Usage: sudo bash pqc-ssh-remediate-v2.4.sh [--check|--apply]'; exit 2;; esac
 [[ $# -le 1 && $EUID -eq 0 ]] || { echo 'Run as root, with at most one option.'; exit 2; }
 section(){ printf '\n============================================================\n  %s\n============================================================\n' "$*"; }
 confirm(){ local answer; [[ -t 0 ]] || return 1; read -r -p "$1 [y/N]: " answer; [[ $answer == y || $answer == Y || $answer == yes || $answer == YES ]]; }
@@ -46,18 +46,43 @@ summary(){
   *) log 'STATUS: UNABLE TO VERIFY - ERROR REQUIRES ATTENTION'
      log 'ACTION: Resolve the reported error and verify recovery access before rebooting.';;
  esac
- if [[ $1 != 0 && ( $package_changed == 1 || $config_changed == 1 ) ]]; then
-  log 'Changes were made; review them and plan a reboot once errors or blockers are resolved.'
+ if [[ $1 != 0 && ( $updated == 1 || $package_changed == 1 || $config_changed == 1 ) ]]; then
+  log 'Changes may have been made; review them and plan a reboot once errors or blockers are resolved.'
  fi
  log 'REMOTE VERIFICATION: Required before declaring any SSH access path compliant.'
  log 'FIPS 140-3 and host/user authentication must be assessed separately.' 
 }
 log(){ printf '%s\n' "$*"; }
+# Create the backup parent only when an approved change needs it.
+ensure_backup_parent(){
+ local parent=/var/backups
+ [[ ! -L $parent ]] || fail 'Backup parent is a symbolic link; review /var/backups manually.'
+ mkdir -p -m 0700 "$parent" || fail 'Cannot create /var/backups; check filesystem permissions and free space.'
+ [[ -d $parent && -w $parent ]] || fail 'Backup parent is not a writable directory.'
+ local owner perms
+ owner=$(stat -c %u "$parent") || fail 'Cannot inspect backup directory owner.'
+ perms=$(stat -c %a "$parent") || fail 'Cannot inspect backup directory permissions.'
+ [[ $owner == 0 && $perms =~ ^[0-7]+$ ]] || fail 'Backup directory must be owned by root.'
+ (( (8#$perms & 0022) == 0 )) || fail 'Backup directory is group/world writable; review permissions manually.'
+}
+require_commands(){
+ local cmd
+ for cmd in "$@"; do command -v "$cmd" >/dev/null 2>&1 || fail "Required command missing: $cmd. Install the vendor package and retry."; done
+}
+check_service(){
+ require_commands systemctl
+ [[ -d /run/systemd/system ]] || fail 'No running systemd detected; use a supported host or perform the update manually.'
+ if [[ $family == ubuntu ]]; then service_unit=ssh.service; else service_unit=sshd.service; fi
+ [[ $(systemctl show -p LoadState --value "$service_unit" 2>/dev/null) == loaded ]] || fail "SSH unit not loaded: $service_unit. Review service configuration."
+}
+
 fail(){ section "ERROR"; log "$*"; if [[ ${changed:-0} != 1 ]]; then summary 30; fi; exit 30; }
 unsupported(){ reason="$*"; section "NOT READY - ACTION REQUIRED"; log "$*"; summary 20; exit 20; }
 [[ -r /etc/os-release ]] || fail 'Missing /etc/os-release'
 . /etc/os-release
-section 'SSH POST-QUANTUM READINESS | VERSION 2.3'
+ID=${ID:-unknown}
+VERSION_ID=${VERSION_ID:-unknown}
+section 'SSH POST-QUANTUM READINESS | VERSION 2.4'
 log 'Checks ML-KEM support and effective SSH configuration.'
 log 'No OS migration, third-party repository setup or automatic reboot.'
 log 'After a successful package transaction that changes relevant package versions, SSH is explicitly restarted after configuration validation.'
@@ -65,11 +90,14 @@ log 'A boot volume backup or recoverable system snapshot and tested console acce
 section '1. SYSTEM INVENTORY'
 log "OS: ${PRETTY_NAME:-$ID} | mode: $mode"
 case "$ID" in ol|rhel|almalinux|rocky) family=el;; ubuntu) family=ubuntu;; *) unsupported 'Distribution not covered.';; esac
+require_commands awk grep tr cat sort stat
+if [[ $family == el ]]; then require_commands rpm; else require_commands dpkg-query; fi
+if [[ $mode == --apply ]]; then require_commands mkdir mktemp cp mv rm; fi
 sshd=$(command -v sshd) || unsupported 'Install the vendor openssh-server package.'
 [[ -f /etc/ssh/sshd_config ]] || fail 'Missing standard sshd_config.'
 if [[ $family == el ]]; then rpm -q openssh openssh-server crypto-policies 2>/dev/null || :; else dpkg-query -W openssh-server openssh-client 2>/dev/null || :; fi
 # Ubuntu may require /run/sshd to exist; do not create it in audit mode.
-"$sshd" -t || fail 'Existing SSH configuration invalid or runtime directory missing; fix before proceeding.'
+"$sshd" -t || fail 'Existing SSH configuration invalid or runtime directory missing; fix before proceeding. On Ubuntu, if /run/sshd is missing, verify the SSH service and its runtime directory; audit mode does not create it.'
 get_kex(){ "$sshd" -T | awk '$1=="kexalgorithms" {print $2}'; }
 accepted(){ tr ',' '\n' | grep -Ex 'mlkem768(x25519|nistp256)-sha256|mlkem1024nistp384-sha384'; }
 current=$(get_kex) || fail 'Cannot read effective sshd configuration.'
@@ -97,7 +125,7 @@ if [[ $need_update == 1 && $family == el && ( ${VERSION_ID%%.*} == 7 || ${VERSIO
  unsupported 'ML-KEM unavailable with installed vendor components. Review supported OS migration to EL 9/10; no package update attempted.'
 fi
 inventory(){
- if [[ $family == ubuntu ]]; then dpkg-query -W -f='${Package} ${Version}\n' 'openssh-*' 2>/dev/null | sort; else rpm -qa 'openssh*' 'crypto-policies*' | sort; fi
+ if [[ $family == ubuntu ]]; then dpkg-query -W -f='${Package} ${Version} ${Status}\n' | awk '$1 ~ /^openssh-/ && $NF == "installed" {print $1, $2}' | sort; else rpm -qa 'openssh*' 'crypto-policies*' | sort; fi
 }
 if [[ $need_update == 1 ]]; then
  if [[ $family == ubuntu ]]; then
@@ -111,6 +139,7 @@ if [[ $need_update == 1 ]]; then
   for pkg in openssh-clients crypto-policies crypto-policies-scripts; do rpm -q "$pkg" >/dev/null 2>&1 && packages+=("$pkg"); done
   command=("$manager" upgrade "${packages[@]}")
  fi
+ command -v "$manager" >/dev/null 2>&1 || unsupported "Package manager unavailable: $manager. Review vendor package management manually."
  update_offered=1
  printf 'Proposed package command: '; printf '%q ' "${command[@]}"; printf '\n'
  if [[ $mode == --apply ]]; then
@@ -119,16 +148,22 @@ if [[ $need_update == 1 ]]; then
   log 'Package upgrades are NOT automatically rolled back and may restart SSH through package hooks.'
   log 'This script will explicitly restart SSH if relevant package versions change and configuration validation succeeds.'
   if confirm 'Backup and emergency console verified; proceed with package update and SSH restart?'; then
+   require_commands "$manager"
+   check_service
+   ensure_backup_parent
    pkgbackup=$(mktemp -d /var/backups/pqc-ssh-packages.XXXXXXXX) || fail 'Cannot create package backup directory.'
    cp -a /etc/ssh "$pkgbackup/" || fail 'Cannot back up SSH configuration.'
    if [[ $family == el && -d /etc/crypto-policies ]]; then cp -a /etc/crypto-policies "$pkgbackup/" || fail 'Cannot back up crypto policy.'; fi
    log "Pre-update configuration backup: $pkgbackup"
    if [[ $family == ubuntu ]]; then apt-get update || fail 'Repository metadata refresh failed.'; fi
-   before=$(inventory)
+   before=$(inventory) || fail 'Cannot read package inventory before update.'
    updated=1
-   "${command[@]}" || fail 'Package transaction failed or was cancelled; inspect package manager output.'
-   "$sshd" -t || fail 'SSH configuration invalid after package update.'
-   after=$(inventory)
+   transaction_rc=0
+   "${command[@]}" || transaction_rc=$?
+   after=$(inventory) || fail 'Cannot read package inventory after transaction; package state may have changed.'
+   if [[ $before != "$after" ]]; then package_changed=1; fi
+   [[ $transaction_rc == 0 ]] || fail 'Package transaction failed or was cancelled; packages may have changed. Inspect package manager output before reboot.'
+   "$sshd" -t || fail 'SSH configuration invalid after package update.' 
    if [[ $before != "$after" ]]; then
    package_changed=1
    section '4A. POST-UPDATE SSH SERVICE RESTART' 
@@ -177,15 +212,19 @@ fi
 section '5. CONFIGURATION REMEDIATION'
 log 'Confirm a system backup and emergency console access before continuing.'
 confirm 'Apply the proposed configuration change?' || { log 'Configuration change declined; no configuration changes applied by this step.'; summary 10; exit 10; }
+ensure_backup_parent
+if [[ $family == ubuntu && -L /etc/ssh/sshd_config ]]; then fail 'SSH configuration is a symbolic link; manual remediation required.'; fi
 backup=$(mktemp -d /var/backups/pqc-ssh.XXXXXXXX) || fail 'Cannot create backup directory.'
 cp -a /etc/ssh/sshd_config "$backup/sshd_config" || fail 'Backup failed.'
+cp -a /etc/ssh "$backup/ssh" || fail 'Cannot back up SSH configuration tree.'
+if [[ $family == el && -d /etc/crypto-policies ]]; then cp -a /etc/crypto-policies "$backup/" || fail 'Cannot back up crypto policy tree.'; fi
 printf '%s\n' "$policy" > "$backup/crypto-policy.before" || fail 'Backup failed.'
 log "Backup: $backup"
 changed=0
 rollback(){
  if [[ $family == el ]]; then update-crypto-policies --set "$policy"; else cp -a "$backup/sshd_config" /etc/ssh/sshd_config; fi
 }
-cleanup(){ rc=$?; trap - EXIT; if [[ $changed == 1 ]]; then log 'Rolling back...'; if ! rollback || ! "$sshd" -t; then log "CRITICAL: rollback failed; backup: $backup"; summary 31; exit 31; fi; log "Configuration rollback validated."; summary "$rc"; fi; exit "$rc"; }
+cleanup(){ rc=$?; trap - EXIT; if [[ -n ${tmp:-} ]]; then rm -f -- "$tmp" || log "Warning: cannot remove temporary file: $tmp"; fi; if [[ $changed == 1 ]]; then log 'Rolling back...'; if ! rollback || ! "$sshd" -t; then log "CRITICAL: rollback failed; backup: $backup"; summary 31; exit 31; fi; log "Configuration rollback validated."; summary "$rc"; fi; exit "$rc"; }
 trap cleanup EXIT
 trap 'exit 30' HUP INT TERM
 changed=1
